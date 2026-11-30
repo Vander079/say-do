@@ -1,0 +1,201 @@
+// Penyimpanan lokal (localStorage) untuk Say Do
+const KEY = 'saydo:v1';
+const THEME_KEY = 'saydo:theme';
+
+const uid = () =>
+  Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+const DEFAULT_CATEGORIES = () => [
+  { id: 'cat_pribadi', name: 'Pribadi' },
+  { id: 'cat_kuliah', name: 'Kuliah' },
+  { id: 'cat_kerjaan', name: 'Kerjaan' }
+];
+
+let state = { todos: [], categories: DEFAULT_CATEGORIES(), lastNotifId: 0 };
+
+export function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      state = {
+        todos: Array.isArray(parsed.todos) ? parsed.todos : [],
+        categories:
+          Array.isArray(parsed.categories) && parsed.categories.length
+            ? parsed.categories
+            : DEFAULT_CATEGORIES(),
+        lastNotifId: Number(parsed.lastNotifId) || 0
+      };
+      // pastikan lastNotifId >= notification_id tertinggi
+      for (const t of state.todos) {
+        if (t.notification_id > state.lastNotifId) state.lastNotifId = t.notification_id;
+      }
+    } else {
+      save();
+    }
+  } catch (e) {
+    console.warn('[SayDo] Gagal memuat data, memakai default', e);
+  }
+  return state;
+}
+
+function save() {
+  localStorage.setItem(KEY, JSON.stringify(state));
+}
+
+export const getTodos = () => state.todos;
+export const getCategories = () => state.categories;
+export const getTodo = (id) => state.todos.find((t) => t.id === id);
+export const getCategory = (id) => state.categories.find((c) => c.id === id);
+
+// ID integer 32-bit unik untuk Capacitor Local Notifications
+function nextNotifId() {
+  state.lastNotifId += 1;
+  return state.lastNotifId;
+}
+
+export function addTodo(data) {
+  const now = Date.now();
+  const todo = {
+    id: uid(),
+    created_at: now,
+    order_index: now + state.todos.length / 1000, // stabil & unik
+    title: data.title.trim(),
+    description: (data.description || '').trim(),
+    category_id: data.category_id || '',
+    priority: data.priority || 'medium',
+    status: data.status || 'belum',
+    reminder_at: data.reminder_at || null,
+    notification_id: nextNotifId()
+  };
+  state.todos.push(todo);
+  save();
+  return todo;
+}
+
+export function updateTodo(id, patch) {
+  const t = getTodo(id);
+  if (!t) return null;
+  // order_index, created_at, notification_id tidak diubah -> urutan asli terjaga
+  Object.assign(t, patch);
+  if (typeof t.title === 'string') t.title = t.title.trim();
+  save();
+  return t;
+}
+
+export function deleteTodo(id) {
+  const idx = state.todos.findIndex((t) => t.id === id);
+  if (idx < 0) return null;
+  const [removed] = state.todos.splice(idx, 1);
+  save();
+  return removed;
+}
+
+export function deleteDone() {
+  const removed = state.todos.filter((t) => t.status === 'selesai');
+  state.todos = state.todos.filter((t) => t.status !== 'selesai');
+  save();
+  return removed;
+}
+
+// ---- Kategori ----
+export function addCategory(name) {
+  const c = { id: 'cat_' + uid(), name: name.trim() };
+  state.categories.push(c);
+  save();
+  return c;
+}
+
+export function renameCategory(id, name) {
+  const c = getCategory(id);
+  if (c) {
+    c.name = name.trim();
+    save();
+  }
+}
+
+export function deleteCategory(id) {
+  state.categories = state.categories.filter((c) => c.id !== id);
+  for (const t of state.todos) if (t.category_id === id) t.category_id = '';
+  save();
+}
+
+// ---- Tema ----
+export const getTheme = () => localStorage.getItem(THEME_KEY) || 'light';
+export const setTheme = (t) => localStorage.setItem(THEME_KEY, t);
+
+// ---- Backup & Restore ----
+export function exportData() {
+  return JSON.stringify(
+    {
+      app: 'say-do',
+      version: 1,
+      exported_at: new Date().toISOString(),
+      categories: state.categories,
+      todos: state.todos
+    },
+    null,
+    2
+  );
+}
+
+const PRIORITIES = ['high', 'medium', 'low'];
+const STATUSES = ['belum', 'sebagian', 'selesai'];
+
+// Validasi & normalisasi; lempar Error jika format tidak valid
+export function parseImport(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('File bukan JSON yang valid.');
+  }
+  if (!data || typeof data !== 'object' || !Array.isArray(data.todos) || !Array.isArray(data.categories)) {
+    throw new Error('Format cadangan tidak dikenali (butuh "todos" dan "categories").');
+  }
+  const categories = data.categories.map((c, i) => {
+    if (!c || typeof c.id !== 'string' || typeof c.name !== 'string' || !c.name.trim())
+      throw new Error(`Kategori #${i + 1} tidak valid.`);
+    return { id: c.id, name: c.name };
+  });
+  const usedNotif = new Set();
+  let maxNotif = 0;
+  const todos = data.todos.map((t, i) => {
+    if (!t || typeof t.title !== 'string' || !t.title.trim())
+      throw new Error(`Tugas #${i + 1} tidak valid (judul kosong).`);
+    const created = Number(t.created_at) || Date.now() + i;
+    let nid = Number.isInteger(t.notification_id) && t.notification_id > 0 ? t.notification_id : 0;
+    if (!nid || usedNotif.has(nid)) nid = 0;
+    if (nid) usedNotif.add(nid);
+    if (nid > maxNotif) maxNotif = nid;
+    return {
+      id: typeof t.id === 'string' && t.id ? t.id : uid(),
+      created_at: created,
+      order_index: Number(t.order_index) || created,
+      title: t.title.trim(),
+      description: typeof t.description === 'string' ? t.description : '',
+      category_id: typeof t.category_id === 'string' ? t.category_id : '',
+      priority: PRIORITIES.includes(t.priority) ? t.priority : 'medium',
+      status: STATUSES.includes(t.status) ? t.status : 'belum',
+      reminder_at: t.reminder_at && !isNaN(new Date(t.reminder_at)) ? t.reminder_at : null,
+      notification_id: nid
+    };
+  });
+  for (const t of todos) {
+    if (!t.notification_id) {
+      do { maxNotif += 1; } while (usedNotif.has(maxNotif));
+      t.notification_id = maxNotif;
+      usedNotif.add(maxNotif);
+    }
+  }
+  return { categories, todos, maxNotif };
+}
+
+export function replaceAll({ categories, todos, maxNotif }) {
+  state = {
+    categories: categories.length ? categories : DEFAULT_CATEGORIES(),
+    todos,
+    lastNotifId: Math.max(maxNotif, state.lastNotifId)
+  };
+  save();
+}
