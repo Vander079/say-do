@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Say Do</string>
+    <string name="title_activity_main">Say Do</string>
+    <string name="package_name">com.saydo.app</string>
+    <string name="custom_url_scheme">com.saydo.app</string>
+</resources>
