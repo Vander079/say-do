@@ -173,3 +173,107 @@ textarea.input { min-height: 96px; resize: vertical; }
 .dialog .buttons .btn { flex: 1; }
 .toast { position: fixed; left: 50%; bottom: calc(var(--safe-bottom) + 96px); transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 999px; font-size: 14px; z-index: 60; max-width: 90vw; text-align: center; box-shadow: var(--shadow); animation: fade 0.2s ease-out; }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ============ Crystal Glass theme (v2) ============ */
+:root {
+  --bg: #f4f8fc;
+  --surface: rgba(255, 255, 255, 0.62);
+  --surface-solid: #ffffff;
+  --border: rgba(255, 255, 255, 0.85);
+  --line: rgba(14, 90, 150, 0.12);
+  --text: #0f1b2d;
+  --muted: #5d6b82;
+  --accent: #0ea5e9;
+  --accent-2: #2563eb;
+  --accent-soft: rgba(14, 165, 233, 0.14);
+  --grad: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 45%, #2563eb 100%);
+  --shadow: 0 8px 30px rgba(30, 90, 150, 0.16);
+  --glass-shadow: 0 4px 24px rgba(30, 90, 150, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --blur: blur(18px) saturate(160%);
+  --bg-art: radial-gradient(60% 40% at 15% 0%, rgba(56, 189, 248, 0.35), transparent 70%), radial-gradient(50% 35% at 100% 15%, rgba(99, 102, 241, 0.16), transparent 70%), radial-gradient(60% 40% at 50% 100%, rgba(14, 165, 233, 0.18), transparent 70%);
+}
+:root[data-theme='dark'] {
+  --bg: #0b111b;
+  --surface: rgba(30, 41, 59, 0.55);
+  --surface-solid: #172033;
+  --border: rgba(148, 197, 255, 0.14);
+  --line: rgba(148, 197, 255, 0.12);
+  --text: #eaf2fb;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --accent-2: #3b82f6;
+  --accent-soft: rgba(56, 189, 248, 0.16);
+  --on-accent: #04202f;
+  --shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  --glass-shadow: 0 4px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --bg-art: radial-gradient(60% 40% at 15% 0%, rgba(14, 116, 180, 0.38), transparent 70%), radial-gradient(50% 35% at 100% 15%, rgba(79, 70, 229, 0.2), transparent 70%), radial-gradient(60% 40% at 50% 100%, rgba(14, 165, 233, 0.14), transparent 70%);
+}
+body { background: var(--bg); }
+body::before { content: ''; position: fixed; inset: 0; background: var(--bg-art); z-index: -1; pointer-events: none; }
+.brand span { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+.search, .sort-btn, .chip, .tabs, .card, .btn, .input, .section, .status-select, .cal, .sum-tile, .draft-banner, .menu, .dialog {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--glass-shadow);
+}
+.input { box-shadow: none; }
+.status-select { box-shadow: none; }
+.menu { background: var(--surface-solid); }
+.dialog { background: var(--surface-solid); }
+.dialog-backdrop { -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); background: rgba(10, 20, 35, 0.4); }
+.overlay-screen { background: var(--bg); }
+.overlay-screen::before { content: ''; position: fixed; inset: 0; background: var(--bg-art); pointer-events: none; z-index: -1; }
+.card { border-radius: 18px; }
+.card .bar { width: 4px; margin: 12px 0 12px 10px; border-radius: 4px; }
+.bar.high { background: linear-gradient(#f87171, #ef4444); }
+.bar.medium { background: linear-gradient(#fbbf24, #f59e0b); }
+.bar.low { background: linear-gradient(#4ade80, #22c55e); }
+.chip.active, .btn.primary, .fab { background: var(--grad); border-color: transparent; color: #fff; }
+.fab { box-shadow: 0 10px 28px rgba(37, 99, 235, 0.4); }
+.btn.danger { background: var(--danger); }
+.btn.outline-danger { background: transparent; box-shadow: none; }
+.tab.active { background: var(--surface-solid); }
+.tabs { grid-template-columns: repeat(3, 1fr); }
+.tab .count { font-size: 11px; }
+.badge.cat { background: transparent; }
+.toast { background: rgba(15, 27, 45, 0.88); color: #fff; -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+.segmented label { background: var(--surface); }
+.segmented input:checked + label { background: var(--surface-solid); }
+.switch input:checked + span { background: var(--grad); }
+
+/* Ringkasan prioritas */
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+.sum-tile { border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden; }
+.sum-tile::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
+.sum-tile.high::before { background: var(--high); }
+.sum-tile.medium::before { background: var(--medium); }
+.sum-tile.low::before { background: var(--low); }
+.sum-tile strong { font-size: 22px; font-weight: 800; line-height: 1.1; padding-left: 4px; }
+.sum-tile span { font-size: 12px; color: var(--muted); font-weight: 600; padding-left: 4px; }
+
+/* Draft */
+.draft-banner { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; margin-bottom: 12px; font-size: 13px; }
+.draft-banner span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link { color: var(--accent); font-weight: 700; padding: 4px 2px; }
+.link.muted { color: var(--muted); font-weight: 600; }
+.draft-ind { width: 44px; font-size: 10px; color: var(--accent); text-align: right; line-height: 1.1; flex: none; }
+
+/* Kalender */
+.cal { border-radius: 20px; padding: 10px 10px 12px; margin-bottom: 12px; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; }
+.cal-title { font-weight: 800; font-size: 16px; padding: 8px 12px; border-radius: 10px; }
+.icon-btn.flip svg { transform: scaleX(-1); }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal-grid.dow span { text-align: center; font-size: 11px; color: var(--muted); font-weight: 700; padding: 4px 0; }
+.cal-cell { height: 46px; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-weight: 600; font-size: 14px; }
+.cal-cell.today { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.cal-cell.sel { background: var(--grad); color: #fff; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35); }
+.cal-cell .dots { display: flex; gap: 3px; height: 5px; }
+.dot { width: 5px; height: 5px; border-radius: 50%; display: block; }
+.dot.high { background: var(--high); } .dot.medium { background: var(--medium); } .dot.low { background: var(--low); }
+.cal-cell.sel .dot { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8); }
+.cal-day-head { display: flex; align-items: center; justify-content: space-between; margin: 4px 2px 12px; }
+.btn.small { height: 36px; padding: 0 14px; font-size: 13px; border-radius: 10px; }

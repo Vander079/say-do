@@ -5,6 +5,39 @@ const THEME_KEY = 'saydo:theme';
 const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+export const REPEATS = ['none', 'daily', 'weekdays', 'weekly', 'monthly'];
+
+// Tanggal pengingat berikutnya (setelah `after`) untuk tugas berulang
+export function nextOccurrence(iso, repeat, after = Date.now()) {
+  const d = new Date(iso);
+  if (isNaN(d) || !REPEATS.includes(repeat) || repeat === 'none') return null;
+  const step = () => {
+    if (repeat === 'monthly') {
+      const day = d.getDate();
+      d.setDate(1);
+      d.setMonth(d.getMonth() + 1);
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      d.setDate(Math.min(day, last));
+    } else if (repeat === 'weekly') d.setDate(d.getDate() + 7);
+    else {
+      d.setDate(d.getDate() + 1);
+      if (repeat === 'weekdays') while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+    }
+  };
+  let guard = 0;
+  do { step(); } while (d.getTime() <= after && ++guard < 5000);
+  return d.toISOString();
+}
+
+// ---- Preferensi sederhana (sortir, draft) ----
+export const getPref = (k, def) => localStorage.getItem('saydo:' + k) ?? def;
+export const setPref = (k, v) => localStorage.setItem('saydo:' + k, v);
+export function getDraft() {
+  try { return JSON.parse(localStorage.getItem('saydo:draft')) || null; } catch { return null; }
+}
+export const setDraft = (d) => localStorage.setItem('saydo:draft', JSON.stringify(d));
+export const clearDraft = () => localStorage.removeItem('saydo:draft');
+
 const DEFAULT_CATEGORIES = () => [
   { id: 'cat_pribadi', name: 'Pribadi' },
   { id: 'cat_kuliah', name: 'Kuliah' },
@@ -66,6 +99,7 @@ export function addTodo(data) {
     priority: data.priority || 'medium',
     status: data.status || 'belum',
     reminder_at: data.reminder_at || null,
+    repeat: REPEATS.includes(data.repeat) ? data.repeat : 'none',
     notification_id: nextNotifId()
   };
   state.todos.push(todo);
@@ -178,6 +212,7 @@ export function parseImport(text) {
       priority: PRIORITIES.includes(t.priority) ? t.priority : 'medium',
       status: STATUSES.includes(t.status) ? t.status : 'belum',
       reminder_at: t.reminder_at && !isNaN(new Date(t.reminder_at)) ? t.reminder_at : null,
+      repeat: REPEATS.includes(t.repeat) ? t.repeat : 'none',
       notification_id: nid
     };
   });

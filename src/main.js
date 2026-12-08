@@ -3,7 +3,18 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import * as store from './store.js';
+import { App as CapApp } from '@capacitor/app';
 import { syncReminder, cancelReminder, syncAll, cancelMany } from './notifications.js';
+import { setBadge } from './badge.js';
+
+const REPEAT_LABEL = { none: 'Tidak berulang', daily: 'Setiap hari', weekdays: 'Hari kerja (Sen–Jum)', weekly: 'Setiap minggu', monthly: 'Setiap bulan' };
+const REPEAT_SHORT = { daily: 'Harian', weekdays: 'Hari kerja', weekly: 'Mingguan', monthly: 'Bulanan' };
+const MONTHS = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const dayKey = (d) => {
+  const x = new Date(d);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}`;
+};
 
 // ---------- Konstanta & helper ----------
 const STATUS_LABEL = { belum: 'Belum', sebagian: 'Sebagian', selesai: 'Selesai' };
@@ -75,25 +86,32 @@ function confirmDialog({ title, message, confirmText = 'Ya', danger = false, can
 }
 
 // ---------- State UI ----------
+const savedSort = store.getPref('sort', 'order');
+const today = new Date();
 const ui = {
-  tab: 'todo', // 'todo' | 'done'
+  tab: 'todo', // 'todo' | 'cal' | 'done'
   category: 'all',
   query: '',
-  sort: 'order',
-  sortMenu: false
+  sort: SORT_LABEL[savedSort] ? savedSort : 'order', // tersimpan permanen
+  sortMenu: false,
+  calMonth: new Date(today.getFullYear(), today.getMonth(), 1),
+  calDate: dayKey(today)
 };
 
 // ---------- Tema ----------
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   const meta = $('meta[name="theme-color"]');
-  if (meta) meta.content = theme === 'dark' ? '#0f1117' : '#ffffff';
+  if (meta) meta.content = theme === 'dark' ? '#0b111b' : '#f4f8fc';
 }
 
 // ---------- Query & sort ----------
 function visibleTodos() {
   const q = ui.query.trim().toLowerCase();
-  let list = store.getTodos().filter((t) => (ui.tab === 'done' ? t.status === 'selesai' : t.status !== 'selesai'));
+  let list = store.getTodos().filter((t) => {
+    if (ui.tab === 'cal') return t.reminder_at && dayKey(t.reminder_at) === ui.calDate;
+    return ui.tab === 'done' ? t.status === 'selesai' : t.status !== 'selesai';
+  });
   if (ui.category !== 'all') list = list.filter((t) => t.category_id === ui.category);
   if (q) list = list.filter((t) => t.title.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q));
 
@@ -142,8 +160,11 @@ function buildHome() {
       <button class="sort-btn" id="btn-sort" aria-haspopup="true">${ICON.sort}<span>Sortir</span></button>
       <div class="menu hidden" id="sort-menu"></div>
     </div>
+    <div id="draft-banner"></div>
+    <div class="summary" id="summary"></div>
     <div class="chips" id="chips"></div>
     <div class="tabs" id="tabs"></div>
+    <div id="calendar"></div>
     <div id="done-actions"></div>
     <div class="list" id="list"></div>
     <button class="fab" id="fab" aria-label="Tambah tugas">${ICON.plus}</button>`;
@@ -161,6 +182,7 @@ function buildHome() {
     const b = e.target.closest('[data-sort]');
     if (!b) return;
     ui.sort = b.dataset.sort;
+    store.setPref('sort', ui.sort);
     ui.sortMenu = false;
     renderSortMenu();
     renderList();
@@ -177,7 +199,41 @@ function buildHome() {
     if (!b) return;
     ui.tab = b.dataset.tab;
     renderTabs();
+    renderCalendar();
     renderList();
+  });
+  $('#calendar', elHome).addEventListener('click', (e) => {
+    const nav = e.target.closest('[data-cal-nav]');
+    if (nav) {
+      const m = ui.calMonth;
+      ui.calMonth = new Date(m.getFullYear(), m.getMonth() + Number(nav.dataset.calNav), 1);
+      renderCalendar();
+      return;
+    }
+    if (e.target.closest('[data-cal-today]')) {
+      const n = new Date();
+      ui.calMonth = new Date(n.getFullYear(), n.getMonth(), 1);
+      ui.calDate = dayKey(n);
+      renderCalendar();
+      renderList();
+      return;
+    }
+    const day = e.target.closest('[data-day]');
+    if (day) {
+      ui.calDate = day.dataset.day;
+      renderCalendar();
+      renderList();
+      return;
+    }
+    if (e.target.closest('[data-cal-add]')) {
+      const [y, m, d] = ui.calDate.split('-').map(Number);
+      openDetail(null, { reminder_at: new Date(y, m - 1, d, 9, 0).toISOString() });
+    }
+  });
+  $('#draft-banner', elHome).addEventListener('click', (e) => {
+    const d = store.getDraft();
+    if (e.target.closest('[data-draft-discard]')) { store.clearDraft(); renderDraftBanner(); }
+    else if (e.target.closest('[data-draft-open]') && d) openDetail(d.key === 'new' ? null : d.key);
   });
   $('#done-actions', elHome).addEventListener('click', async (e) => {
     if (!e.target.closest('#btn-delete-all')) return;
@@ -205,10 +261,26 @@ function buildHome() {
   });
 }
 
+// Tugas berulang: saat selesai, geser pengingat ke periode berikutnya & status kembali "belum"
+function applyRecurrence(t) {
+  if (t.status !== 'selesai' || !t.reminder_at || !t.repeat || t.repeat === 'none') return null;
+  const next = store.nextOccurrence(t.reminder_at, t.repeat);
+  if (!next) return null;
+  return store.updateTodo(t.id, { status: 'belum', reminder_at: next });
+}
+
 async function changeStatus(id, status) {
   const prev = store.getTodo(id);
   if (!prev) return;
-  const t = store.updateTodo(id, { status });
+  let t = store.updateTodo(id, { status });
+  const rolled = applyRecurrence(t);
+  if (rolled) {
+    t = rolled;
+    await syncReminder(t);
+    toast('Berulang: jadwal berikutnya ' + formatReminder(t.reminder_at));
+    renderHome();
+    return;
+  }
   // selesai -> batalkan notif; kembali belum/sebagian & belum lewat -> jadwalkan ulang
   await syncReminder(t);
   if (status === 'selesai') toast('Dipindah ke tab Selesai');
@@ -238,6 +310,7 @@ function renderTabs() {
   const nTodo = todos.length - nDone;
   $('#tabs', elHome).innerHTML = `
     <button class="tab ${ui.tab === 'todo' ? 'active' : ''}" data-tab="todo">To-Do<span class="count">${nTodo}</span></button>
+    <button class="tab ${ui.tab === 'cal' ? 'active' : ''}" data-tab="cal">Kalender</button>
     <button class="tab ${ui.tab === 'done' ? 'active' : ''}" data-tab="done">Selesai<span class="count">${nDone}</span></button>`;
   $('#done-actions', elHome).innerHTML =
     ui.tab === 'done' && nDone > 0 ? '<button class="btn danger block delete-all" id="btn-delete-all">Hapus Semua</button>' : '';
@@ -248,8 +321,8 @@ function renderList() {
   const el = $('#list', elHome);
   if (!list.length) {
     const searching = ui.query.trim() || ui.category !== 'all';
-    el.innerHTML = `<div class="empty"><div class="big">${ui.tab === 'done' ? '🎉' : '📝'}</div>${
-      searching ? 'Tidak ada tugas yang cocok.' : ui.tab === 'done' ? 'Belum ada tugas selesai.' : 'Belum ada tugas. Ketuk + untuk menambah.'
+    el.innerHTML = `<div class="empty"><div class="big">${ui.tab === 'done' ? '🎉' : ui.tab === 'cal' ? '🗓️' : '📝'}</div>${
+      searching ? 'Tidak ada tugas yang cocok.' : ui.tab === 'done' ? 'Belum ada tugas selesai.' : ui.tab === 'cal' ? 'Tidak ada jadwal di tanggal ini.' : 'Belum ada tugas. Ketuk + untuk menambah.'
     }</div>`;
     return;
   }
@@ -266,6 +339,7 @@ function renderList() {
           <span class="meta">
             ${cat ? `<span class="badge cat">${esc(cat.name)}</span>` : ''}
             ${t.status === 'sebagian' ? '<span class="badge partial">Sebagian</span>' : ''}
+            ${t.repeat && t.repeat !== 'none' ? `<span class="badge">↻ ${REPEAT_SHORT[t.repeat]}</span>` : ''}
             ${t.reminder_at ? `<span class="reminder ${overdue ? 'overdue' : ''}">${ICON.bell}${esc(formatReminder(t.reminder_at))}</span>` : ''}
           </span>
         </button>
@@ -279,11 +353,70 @@ function renderList() {
     .join('');
 }
 
+function renderSummary() {
+  const act = store.getTodos().filter((t) => t.status !== 'selesai');
+  const n = (p) => act.filter((t) => t.priority === p).length;
+  $('#summary', elHome).innerHTML = [['high', 'Tinggi'], ['medium', 'Sedang'], ['low', 'Ringan']]
+    .map(([k, l]) => `<div class="sum-tile ${k}"><strong>${n(k)}</strong><span>${l}</span></div>`)
+    .join('');
+}
+
+function renderDraftBanner() {
+  const d = store.getDraft();
+  const valid = d && (d.key === 'new' || store.getTodo(d.key));
+  if (d && !valid) store.clearDraft();
+  $('#draft-banner', elHome).innerHTML = valid
+    ? `<div class="draft-banner"><span>📝 Draft belum disimpan${d.data?.title ? `: <b>${esc(d.data.title)}</b>` : ''}</span><button class="link" data-draft-open>Lanjutkan</button><button class="link muted" data-draft-discard>Buang</button></div>`
+    : '';
+}
+
+function renderCalendar() {
+  const el = $('#calendar', elHome);
+  if (ui.tab !== 'cal') { el.innerHTML = ''; return; }
+  const y = ui.calMonth.getFullYear(), m = ui.calMonth.getMonth();
+  const first = new Date(y, m, 1).getDay();
+  const days = new Date(y, m + 1, 0).getDate();
+  const marks = {};
+  for (const t of store.getTodos()) {
+    if (!t.reminder_at || t.status === 'selesai') continue;
+    (marks[dayKey(t.reminder_at)] ||= new Set()).add(t.priority);
+  }
+  const todayKey = dayKey(new Date());
+  let cells = '';
+  for (let i = 0; i < first; i++) cells += '<span class="cal-cell empty"></span>';
+  for (let d = 1; d <= days; d++) {
+    const k = dayKey(new Date(y, m, d));
+    const dots = ['high', 'medium', 'low'].filter((p) => marks[k]?.has(p)).map((p) => `<i class="dot ${p}"></i>`).join('');
+    cells += `<button class="cal-cell ${k === ui.calDate ? 'sel' : ''} ${k === todayKey ? 'today' : ''}" data-day="${k}"><span>${d}</span><span class="dots">${dots}</span></button>`;
+  }
+  const [sy, sm, sd] = ui.calDate.split('-').map(Number);
+  el.innerHTML = `
+    <div class="cal glass">
+      <div class="cal-head">
+        <button class="icon-btn" data-cal-nav="-1" aria-label="Bulan sebelumnya">${ICON.back}</button>
+        <button class="cal-title" data-cal-today>${MONTHS[m]} ${y}</button>
+        <button class="icon-btn flip" data-cal-nav="1" aria-label="Bulan berikutnya">${ICON.back}</button>
+      </div>
+      <div class="cal-grid dow">${['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'].map((d) => `<span>${d}</span>`).join('')}</div>
+      <div class="cal-grid">${cells}</div>
+    </div>
+    <div class="cal-day-head"><strong>${sd} ${MONTHS[sm - 1]} ${sy}</strong><button class="btn primary small" data-cal-add>+ Tambah</button></div>`;
+}
+
+function overdueCount() {
+  const now = Date.now();
+  return store.getTodos().filter((t) => t.status !== 'selesai' && t.reminder_at && new Date(t.reminder_at).getTime() < now).length;
+}
+
 function renderHome() {
+  renderSummary();
+  renderDraftBanner();
   renderSortMenu();
   renderChips();
   renderTabs();
+  renderCalendar();
   renderList();
+  setBadge(overdueCount());
 }
 
 // tutup menu sortir saat klik di luar
@@ -314,17 +447,27 @@ window.addEventListener('popstate', (e) => {
 });
 
 // ---------- Detail / Edit / Tambah ----------
-function openDetail(id) {
+function openDetail(id, preset) {
+  elDetail._cleanup?.();
   const t = id ? store.getTodo(id) : null;
   const cats = store.getCategories();
-  const cur = t || { title: '', description: '', category_id: cats[0]?.id || '', priority: 'medium', status: 'belum', reminder_at: null };
+  const base = t || { title: '', description: '', category_id: cats[0]?.id || '', priority: 'medium', status: 'belum', reminder_at: preset?.reminder_at || null, repeat: 'none' };
+  const draftKey = t ? t.id : 'new';
+  const baseForm = {
+    title: base.title, description: base.description || '', category_id: base.category_id || '',
+    priority: base.priority, status: base.status, rem: toLocalInput(base.reminder_at), repeat: base.repeat || 'none'
+  };
+  const draft = store.getDraft();
+  const restored = !preset && draft && draft.key === draftKey ? draft.data : null;
+  const f = { ...baseForm, ...(restored || {}) };
+  const cur = { title: f.title, description: f.description, category_id: f.category_id, priority: f.priority, status: f.status, reminder_at: f.rem ? new Date(f.rem).toISOString() : null, repeat: f.repeat };
 
   elDetail.innerHTML = `
     <form class="screen" id="form" novalidate>
       <header class="topbar">
         <button type="button" class="icon-btn" id="d-back" aria-label="Kembali">${ICON.back}</button>
         <h2 class="page-title">${t ? 'Detail Tugas' : 'Tugas Baru'}</h2>
-        <span style="width:44px"></span>
+        <span class="draft-ind" id="draft-ind">${restored ? 'Draft dipulihkan' : ''}</span>
       </header>
       <div class="field">
         <label for="f-title">Judul *</label>
@@ -358,6 +501,12 @@ function openDetail(id) {
         </div>
       </div>
       <div class="field">
+        <label for="f-repeat">Ulangi Pengingat</label>
+        <select class="input" id="f-repeat">
+          ${Object.entries(REPEAT_LABEL).map(([k, v]) => `<option value="${k}" ${cur.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field">
         <label for="f-status">Status</label>
         <select class="input" id="f-status">
           ${Object.entries(STATUS_LABEL).map(([k, v]) => `<option value="${k}" ${cur.status === k ? 'selected' : ''}>${v}</option>`).join('')}
@@ -365,7 +514,7 @@ function openDetail(id) {
       </div>
       <div class="actions">
         <button type="submit" class="btn primary block">Simpan</button>
-        ${t ? '<button type="button" class="btn outline-danger block" id="d-delete">Hapus</button>' : ''}
+        ${t || restored ? '<button type="button" class="btn outline-danger block" id="d-delete">' + (t ? 'Hapus' : 'Buang Draft') + '</button>' : ''}
       </div>
     </form>`;
 
@@ -374,6 +523,39 @@ function openDetail(id) {
   if (!t) setTimeout(() => $('#f-title', elDetail)?.focus(), 50);
 
   const form = $('#form', elDetail);
+  const readForm = () => ({
+    title: $('#f-title', elDetail).value,
+    description: $('#f-desc', elDetail).value,
+    category_id: $('#f-cat', elDetail).value,
+    priority: $('input[name="prio"]:checked', elDetail)?.value || 'medium',
+    status: $('#f-status', elDetail).value,
+    rem: $('#f-rem', elDetail).value,
+    repeat: $('#f-repeat', elDetail).value
+  });
+  // Auto-save draft: tersimpan otomatis, baru masuk daftar saat "Simpan"
+  let draftTimer;
+  const saveDraft = () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      const cur2 = readForm();
+      if (JSON.stringify(cur2) === JSON.stringify(baseForm)) {
+        store.clearDraft();
+        $('#draft-ind', elDetail).textContent = '';
+      } else {
+        store.setDraft({ key: draftKey, data: cur2, ts: Date.now() });
+        $('#draft-ind', elDetail).textContent = 'Draft tersimpan';
+      }
+    }, 0);
+  };
+  form.addEventListener('input', saveDraft);
+  form.addEventListener('change', saveDraft);
+  $('#f-rem-clear', elDetail).addEventListener('click', saveDraft);
+  // simpan segera saat app dibekukan/ditutup
+  const flush = () => { if (!elDetail.classList.contains('hidden')) { clearTimeout(draftTimer); const c = readForm(); if (JSON.stringify(c) !== JSON.stringify(baseForm)) store.setDraft({ key: draftKey, data: c, ts: Date.now() }); } };
+  document.addEventListener('visibilitychange', flush);
+  elDetail.dataset.flush = '1';
+  const cleanup = () => document.removeEventListener('visibilitychange', flush);
+  elDetail._cleanup = cleanup;
   $('#d-back', elDetail).addEventListener('click', () => history.back());
   $('#f-rem-clear', elDetail).addEventListener('click', () => { $('#f-rem', elDetail).value = ''; });
   $('#f-title', elDetail).addEventListener('input', () => {
@@ -391,17 +573,25 @@ function openDetail(id) {
       return;
     }
     const remVal = $('#f-rem', elDetail).value;
+    const rep = $('#f-repeat', elDetail).value;
+    if (rep !== 'none' && !remVal) { toast('Pilih tanggal pengingat dulu untuk pengulangan'); return; }
     const data = {
       title,
       description: $('#f-desc', elDetail).value,
       category_id: $('#f-cat', elDetail).value,
       priority: $('input[name="prio"]:checked', elDetail)?.value || 'medium',
       status: $('#f-status', elDetail).value,
-      reminder_at: remVal ? new Date(remVal).toISOString() : null
+      reminder_at: remVal ? new Date(remVal).toISOString() : null,
+      repeat: rep
     };
-    const saved = t ? store.updateTodo(t.id, data) : store.addTodo(data);
+    clearTimeout(draftTimer);
+    store.clearDraft();
+    let saved = t ? store.updateTodo(t.id, data) : store.addTodo(data);
+    const rolled = applyRecurrence(saved);
+    if (rolled) { saved = rolled; toast('Berulang: jadwal berikutnya ' + formatReminder(saved.reminder_at)); }
     await syncReminder(saved);
-    if (data.reminder_at && data.status !== 'selesai' && new Date(data.reminder_at).getTime() <= Date.now()) {
+    if (rolled) { /* toast sudah ditampilkan */ }
+    else if (data.reminder_at && data.status !== 'selesai' && new Date(data.reminder_at).getTime() <= Date.now()) {
       toast('Waktu pengingat sudah lewat, notifikasi tidak dijadwalkan');
     } else {
       toast(t ? 'Perubahan disimpan' : 'Tugas ditambahkan');
@@ -414,6 +604,13 @@ function openDetail(id) {
   const del = $('#d-delete', elDetail);
   if (del) {
     del.addEventListener('click', async () => {
+      if (!t) {
+        clearTimeout(draftTimer);
+        store.clearDraft();
+        toast('Draft dibuang');
+        history.back();
+        return;
+      }
       const ok = await confirmDialog({
         title: 'Hapus tugas ini?',
         message: `"${t.title}" akan dihapus permanen.`,
@@ -421,6 +618,8 @@ function openDetail(id) {
         danger: true
       });
       if (!ok) return;
+      clearTimeout(draftTimer);
+      store.clearDraft();
       const removed = store.deleteTodo(t.id);
       await cancelReminder(removed);
       toast('Tugas dihapus');
@@ -593,6 +792,21 @@ buildHome();
 history.replaceState({ v: 'home' }, '');
 show('home');
 syncAll(store.getTodos());
+
+// Tombol / gesture Back (swipe) Android: kembali satu level, bukan langsung keluar app
+let lastBack = 0;
+CapApp.addListener('backButton', () => {
+  const dlg = $('.dialog-backdrop');
+  if (dlg) { dlg.click(); return; }
+  if (ui.sortMenu) { ui.sortMenu = false; renderSortMenu(); return; }
+  if (!elDetail.classList.contains('hidden') || !elSettings.classList.contains('hidden')) { history.back(); return; }
+  if (ui.tab !== 'todo') { ui.tab = 'todo'; renderHome(); return; }
+  if (Date.now() - lastBack < 2000) { CapApp.exitApp(); return; }
+  lastBack = Date.now();
+  toast('Geser sekali lagi untuk keluar');
+});
+CapApp.addListener('appStateChange', ({ isActive }) => { if (isActive) renderHome(); });
+
 // Segarkan tampilan (status "terlewat") tiap menit
 setInterval(() => {
   if (elDetail.classList.contains('hidden') && elSettings.classList.contains('hidden')) renderList();
