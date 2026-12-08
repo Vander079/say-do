@@ -30,7 +30,8 @@ const ICON = {
   back: '<svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>',
   bell: '<svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
-  check: '<svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M5 12l5 5L20 7"/></svg>'
+  check: '<svg viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M5 12l5 5L20 7"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>'
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -98,11 +99,61 @@ const ui = {
   calDate: dayKey(today)
 };
 
+// ---------- Popover kaca ala iOS (pengganti <select> bawaan HTML) ----------
+let activePopover = null;
+function closeGlassPopover() {
+  if (!activePopover) return;
+  activePopover.anchor?.classList.remove('open');
+  activePopover.el.remove();
+  activePopover = null;
+}
+
+function openGlassPopover(anchor, options, currentVal, onSelect) {
+  if (activePopover && activePopover.anchor === anchor) {
+    closeGlassPopover();
+    return;
+  }
+  closeGlassPopover();
+  const pop = document.createElement('div');
+  pop.className = 'glass-popover';
+  pop.setAttribute('role', 'listbox');
+  pop.innerHTML = options
+    .map((o) => `<button type="button" role="option" data-val="${esc(o.value)}" class="${o.value === currentVal ? 'active' : ''}"><span class="opt-left">${o.dot ? `<i class="opt-dot ${o.dot}"></i>` : ''}<span>${esc(o.label)}</span></span>${o.value === currentVal ? ICON.check : ''}</button>`)
+    .join('');
+  document.body.appendChild(pop);
+  anchor.classList.add('open');
+
+  const r = anchor.getBoundingClientRect();
+  const pw = Math.max(pop.offsetWidth, Math.min(r.width, 300));
+  pop.style.width = pw + 'px';
+  const ph = pop.offsetHeight;
+  let left = r.right - pw;
+  if (left < 12) left = Math.max(12, r.left);
+  if (left + pw > window.innerWidth - 12) left = window.innerWidth - pw - 12;
+  let top = r.bottom + 6;
+  if (top + ph > window.innerHeight - 16) {
+    top = Math.max(12, r.top - ph - 6);
+    pop.style.transformOrigin = 'bottom right';
+  }
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+
+  pop.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest('[data-val]');
+    if (!btn) return;
+    const val = btn.dataset.val;
+    closeGlassPopover();
+    onSelect(val);
+  });
+  activePopover = { el: pop, anchor };
+}
+
 // ---------- Tema ----------
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   const meta = $('meta[name="theme-color"]');
-  if (meta) meta.content = theme === 'dark' ? '#0b111b' : '#f4f8fc';
+  if (meta) meta.content = theme === 'dark' ? '#0b0d11' : '#f7f9fc';
 }
 
 // ---------- Query & sort ----------
@@ -151,6 +202,7 @@ const elDetail = $('#detail');
 
 function buildHome() {
   elHome.innerHTML = `
+    <div class="sticky-head">
     <header class="topbar">
       <h1 class="brand">Say <span>Do</span></h1>
       <button class="icon-btn" id="btn-settings" aria-label="Pengaturan">${ICON.gear}</button>
@@ -159,6 +211,7 @@ function buildHome() {
       <label class="search">${ICON.search}<input id="search" type="search" placeholder="Cari tugas..." autocomplete="off" /></label>
       <button class="sort-btn" id="btn-sort" aria-haspopup="true">${ICON.sort}<span>Sortir</span></button>
       <div class="menu hidden" id="sort-menu"></div>
+    </div>
     </div>
     <div id="draft-banner"></div>
     <div class="summary" id="summary"></div>
@@ -251,13 +304,22 @@ function buildHome() {
     renderHome();
   });
   $('#list', elHome).addEventListener('click', (e) => {
+    const st = e.target.closest('[data-status-btn]');
+    if (st) {
+      e.stopPropagation();
+      const id = st.dataset.statusBtn;
+      const cur = store.getTodo(id);
+      if (!cur) return;
+      openGlassPopover(
+        st,
+        Object.entries(STATUS_LABEL).map(([k, v]) => ({ value: k, label: v, dot: k })),
+        cur.status,
+        (val) => { if (val !== cur.status) changeStatus(id, val); }
+      );
+      return;
+    }
     const main = e.target.closest('[data-open]');
     if (main) openDetail(main.dataset.open);
-  });
-  $('#list', elHome).addEventListener('change', async (e) => {
-    const sel = e.target.closest('[data-status]');
-    if (!sel) return;
-    await changeStatus(sel.dataset.status, sel.value);
   });
 }
 
@@ -291,6 +353,7 @@ async function changeStatus(id, status) {
 function renderSortMenu() {
   const menu = $('#sort-menu', elHome);
   menu.classList.toggle('hidden', !ui.sortMenu);
+  $('#btn-sort', elHome)?.classList.toggle('open', ui.sortMenu);
   menu.innerHTML = Object.entries(SORT_LABEL)
     .map(([k, v]) => `<button data-sort="${k}" class="${ui.sort === k ? 'active' : ''}"><span>${v}</span>${ui.sort === k ? ICON.check : ''}</button>`)
     .join('');
@@ -344,9 +407,9 @@ function renderList() {
           </span>
         </button>
         <div class="side">
-          <select class="status-select ${t.status}" data-status="${esc(t.id)}" aria-label="Status">
-            ${Object.entries(STATUS_LABEL).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}
-          </select>
+          <button type="button" class="status-pill ${t.status}" data-status-btn="${esc(t.id)}" aria-haspopup="listbox" aria-label="Status: ${STATUS_LABEL[t.status]}">
+            <i class="opt-dot ${t.status}"></i><span>${STATUS_LABEL[t.status]}</span>${ICON.chevron}
+          </button>
         </div>
       </article>`;
     })
@@ -386,7 +449,7 @@ function renderCalendar() {
   for (let i = 0; i < first; i++) cells += '<span class="cal-cell empty"></span>';
   for (let d = 1; d <= days; d++) {
     const k = dayKey(new Date(y, m, d));
-    const dots = ['high', 'medium', 'low'].filter((p) => marks[k]?.has(p)).map((p) => `<i class="dot ${p}"></i>`).join('');
+    const dots = marks[k] ? '<i class="dot mark"></i>' : '';
     cells += `<button class="cal-cell ${k === ui.calDate ? 'sel' : ''} ${k === todayKey ? 'today' : ''}" data-day="${k}"><span>${d}</span><span class="dots">${dots}</span></button>`;
   }
   const [sy, sm, sd] = ui.calDate.split('-').map(Number);
@@ -419,16 +482,22 @@ function renderHome() {
   setBadge(overdueCount());
 }
 
-// tutup menu sortir saat klik di luar
+// tutup menu sortir & popover kaca saat klik di luar atau scroll
 document.addEventListener('click', (e) => {
-  if (ui.sortMenu && !e.target.closest('#sort-menu')) {
+  if (ui.sortMenu && !e.target.closest('#sort-menu') && !e.target.closest('#btn-sort')) {
     ui.sortMenu = false;
     if ($('#sort-menu')) renderSortMenu();
   }
+  if (activePopover && !e.target.closest('.glass-popover') && !activePopover.anchor?.contains(e.target)) {
+    closeGlassPopover();
+  }
 });
+window.addEventListener('scroll', closeGlassPopover, true);
+window.addEventListener('resize', closeGlassPopover);
 
 // ---------- Navigasi (mendukung tombol Back Android) ----------
 function show(view) {
+  closeGlassPopover();
   elHome.classList.toggle('hidden', view !== 'home' && view !== 'detail');
   elSettings.classList.toggle('hidden', view !== 'settings');
   elDetail.classList.toggle('hidden', view !== 'detail');
@@ -479,11 +548,11 @@ function openDetail(id, preset) {
         <textarea class="input" id="f-desc" placeholder="Opsional">${esc(cur.description)}</textarea>
       </div>
       <div class="field">
-        <label for="f-cat">Kategori</label>
-        <select class="input" id="f-cat">
-          <option value="">Tanpa kategori</option>
-          ${cats.map((c) => `<option value="${esc(c.id)}" ${cur.category_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-        </select>
+        <span class="label">Kategori</span>
+        <input type="hidden" id="f-cat" value="${esc(cur.category_id)}" />
+        <button type="button" class="glass-trigger" id="f-cat-btn" aria-haspopup="listbox">
+          <span class="opt-left"><span id="f-cat-lbl">${esc(cats.find((c) => c.id === cur.category_id)?.name || 'Tanpa kategori')}</span></span>${ICON.chevron}
+        </button>
       </div>
       <div class="field">
         <span class="label">Prioritas</span>
@@ -501,16 +570,18 @@ function openDetail(id, preset) {
         </div>
       </div>
       <div class="field">
-        <label for="f-repeat">Ulangi Pengingat</label>
-        <select class="input" id="f-repeat">
-          ${Object.entries(REPEAT_LABEL).map(([k, v]) => `<option value="${k}" ${cur.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}
-        </select>
+        <span class="label">Ulangi Pengingat</span>
+        <input type="hidden" id="f-repeat" value="${esc(cur.repeat)}" />
+        <button type="button" class="glass-trigger" id="f-repeat-btn" aria-haspopup="listbox">
+          <span class="opt-left"><span id="f-repeat-lbl">${esc(REPEAT_LABEL[cur.repeat] || REPEAT_LABEL.none)}</span></span>${ICON.chevron}
+        </button>
       </div>
       <div class="field">
-        <label for="f-status">Status</label>
-        <select class="input" id="f-status">
-          ${Object.entries(STATUS_LABEL).map(([k, v]) => `<option value="${k}" ${cur.status === k ? 'selected' : ''}>${v}</option>`).join('')}
-        </select>
+        <span class="label">Status</span>
+        <input type="hidden" id="f-status" value="${esc(cur.status)}" />
+        <button type="button" class="glass-trigger" id="f-status-btn" aria-haspopup="listbox">
+          <span class="opt-left"><i class="opt-dot ${cur.status}" id="f-status-dot"></i><span id="f-status-lbl">${STATUS_LABEL[cur.status]}</span></span>${ICON.chevron}
+        </button>
       </div>
       <div class="actions">
         <button type="submit" class="btn primary block">Simpan</button>
@@ -557,7 +628,36 @@ function openDetail(id, preset) {
   const cleanup = () => document.removeEventListener('visibilitychange', flush);
   elDetail._cleanup = cleanup;
   $('#d-back', elDetail).addEventListener('click', () => history.back());
-  $('#f-rem-clear', elDetail).addEventListener('click', () => { $('#f-rem', elDetail).value = ''; });
+  $('#f-rem-clear', elDetail).addEventListener('click', () => { $('#f-rem', elDetail).value = ''; saveDraft(); });
+  // Picker kaca untuk Kategori, Ulangi Pengingat, dan Status di form Detail
+  $('#f-cat-btn', elDetail).addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opts = [{ value: '', label: 'Tanpa kategori' }, ...cats.map((c) => ({ value: c.id, label: c.name }))];
+    openGlassPopover(e.currentTarget, opts, $('#f-cat', elDetail).value, (val) => {
+      $('#f-cat', elDetail).value = val;
+      $('#f-cat-lbl', elDetail).textContent = opts.find((o) => o.value === val)?.label || 'Tanpa kategori';
+      saveDraft();
+    });
+  });
+  $('#f-repeat-btn', elDetail).addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opts = Object.entries(REPEAT_LABEL).map(([k, v]) => ({ value: k, label: v }));
+    openGlassPopover(e.currentTarget, opts, $('#f-repeat', elDetail).value, (val) => {
+      $('#f-repeat', elDetail).value = val;
+      $('#f-repeat-lbl', elDetail).textContent = REPEAT_LABEL[val];
+      saveDraft();
+    });
+  });
+  $('#f-status-btn', elDetail).addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opts = Object.entries(STATUS_LABEL).map(([k, v]) => ({ value: k, label: v, dot: k }));
+    openGlassPopover(e.currentTarget, opts, $('#f-status', elDetail).value, (val) => {
+      $('#f-status', elDetail).value = val;
+      $('#f-status-lbl', elDetail).textContent = STATUS_LABEL[val];
+      $('#f-status-dot', elDetail).className = `opt-dot ${val}`;
+      saveDraft();
+    });
+  });
   $('#f-title', elDetail).addEventListener('input', () => {
     $('#f-title', elDetail).classList.remove('invalid');
     $('#f-title-err', elDetail).classList.add('hidden');
@@ -798,6 +898,7 @@ let lastBack = 0;
 CapApp.addListener('backButton', () => {
   const dlg = $('.dialog-backdrop');
   if (dlg) { dlg.click(); return; }
+  if (activePopover) { closeGlassPopover(); return; }
   if (ui.sortMenu) { ui.sortMenu = false; renderSortMenu(); return; }
   if (!elDetail.classList.contains('hidden') || !elSettings.classList.contains('hidden')) { history.back(); return; }
   if (ui.tab !== 'todo') { ui.tab = 'todo'; renderHome(); return; }
