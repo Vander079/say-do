@@ -930,8 +930,45 @@ function renderCloudBox() {
         <button class="btn primary block" id="cloud-sync">Sync Sekarang</button>
         <button class="btn block" id="cloud-out">Keluar</button>
       </div>
-      <p class="hint">Data tersimpan di HP dulu, lalu otomatis sinkron saat ada internet.</p>`;
+      <p class="hint">Data tersimpan di HP dulu, lalu otomatis sinkron saat ada internet.</p>
+      <details class="reg-box">
+        <summary>Daftarkan Akun Baru</summary>
+        <form id="reg-form" novalidate style="margin-top:12px">
+          <div class="field"><input class="input" id="reg-email" type="email" placeholder="Email akun baru" autocomplete="off" /></div>
+          <div class="field"><input class="input" id="reg-pass" type="password" placeholder="Password (min. 6 karakter)" autocomplete="new-password" /></div>
+          <div class="error hidden" id="reg-err"></div>
+          <button type="submit" class="btn block" id="reg-submit" style="margin-top:10px">Daftar Akun Baru</button>
+        </form>
+        <p class="hint">Pastikan "Allow new users to sign up" di Supabase sedang aktif saat mendaftarkan akun baru.</p>
+      </details>`;
     updateCloudStatus();
+    $('#reg-form', box).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = $('#reg-email', box).value.trim();
+      const pass = $('#reg-pass', box).value;
+      const errEl = $('#reg-err', box);
+      const setErr = (m) => { errEl.textContent = m; errEl.classList.toggle('hidden', !m); };
+      if (!/^\S+@\S+\.\S+$/.test(email)) { setErr('Format email tidak valid.'); return; }
+      if (pass.length < 6) { setErr('Password minimal 6 karakter.'); return; }
+      setErr('');
+      const btn = $('#reg-submit', box);
+      btn.disabled = true;
+      btn.textContent = 'Mendaftar…';
+      try {
+        const loggedIn = await signUp(email, pass);
+        $('#reg-email', box).value = '';
+        $('#reg-pass', box).value = '';
+        if (loggedIn) toast('Akun baru dibuat & langsung masuk');
+        else toast('Akun dibuat! Cek inbox email untuk verifikasi');
+      } catch (ex) {
+        setErr(ex.message);
+      } finally {
+        if (document.body.contains(btn)) {
+          btn.disabled = false;
+          btn.textContent = 'Daftar Akun Baru';
+        }
+      }
+    });
     $('#cloud-sync', box).addEventListener('click', async () => {
       const r = await runSync();
       if (cloud.status === 'ok') toast(r?.changed ? 'Sinkron selesai, data diperbarui' : 'Sudah yang terbaru');
@@ -969,41 +1006,23 @@ function renderCloudBox() {
         <div class="field"><input class="input" id="auth-email" type="email" placeholder="Email" autocomplete="email" /></div>
         <div class="field"><input class="input" id="auth-pass" type="password" placeholder="Password (min. 6 karakter)" autocomplete="current-password" /></div>
         <div class="error hidden" id="auth-err"></div>
-        <div class="row" style="margin-top:10px">
-          <button type="submit" class="btn primary" id="auth-in" style="flex:1">Masuk</button>
-          <button type="button" class="btn" id="auth-up" style="flex:1">Daftar</button>
-        </div>
-      </form>
-      <p class="hint">Masuk agar data tersimpan aman di cloud & bisa dipakai di beberapa perangkat. Tanpa login pun app tetap jalan offline.</p>`;
+        <button type="submit" class="btn primary block" id="auth-in" style="margin-top:10px">Masuk</button>
+      </form>`;
     const err = (m) => { const e = $('#auth-err', box); e.textContent = m; e.classList.toggle('hidden', !m); };
-    const creds = () => ({ email: $('#auth-email', box).value.trim(), pass: $('#auth-pass', box).value });
-    const busy = (v) => { $('#auth-in', box).disabled = v; $('#auth-up', box).disabled = v; };
-    const valid = ({ email, pass }) => {
-      if (!/^\S+@\S+\.\S+$/.test(email)) { err('Format email tidak valid.'); return false; }
-      if (pass.length < 6) { err('Password minimal 6 karakter.'); return false; }
-      err('');
-      return true;
-    };
     $('#auth-form', box).addEventListener('submit', async (e) => {
       e.preventDefault();
-      const c = creds();
-      if (!valid(c)) return;
-      busy(true);
+      const email = $('#auth-email', box).value.trim();
+      const pass = $('#auth-pass', box).value;
+      if (!/^\S+@\S+\.\S+$/.test(email)) { err('Format email tidak valid.'); return; }
+      if (pass.length < 6) { err('Password minimal 6 karakter.'); return; }
+      err('');
+      const btn = $('#auth-in', box);
+      btn.disabled = true;
       try {
-        await signIn(c.email, c.pass);
+        await signIn(email, pass);
         toast('Berhasil masuk');
         runSync();
-      } catch (ex) { err(ex.message); } finally { busy(false); }
-    });
-    $('#auth-up', box).addEventListener('click', async () => {
-      const c = creds();
-      if (!valid(c)) return;
-      busy(true);
-      try {
-        const loggedIn = await signUp(c.email, c.pass);
-        if (loggedIn) { toast('Akun dibuat & masuk'); runSync(); }
-        else err('Akun dibuat. Cek email lo untuk verifikasi, lalu tekan Masuk.');
-      } catch (ex) { err(ex.message); } finally { busy(false); }
+      } catch (ex) { err(ex.message); } finally { btn.disabled = false; }
     });
   }
 }
@@ -1011,13 +1030,12 @@ function renderCloudBox() {
 // ---------- Layar Login (Auth Gate) ----------
 let wasLoggedIn = null;
 
-function renderAuthGate(mode = 'in') {
-  const isIn = mode === 'in';
+function renderAuthGate() {
   elAuthGate.innerHTML = `
     <div class="auth-card">
       <div class="auth-head">
         <h1 class="brand auth-brand">Say <span>Do</span></h1>
-        <p class="auth-sub">${isIn ? 'Masuk untuk mengakses daftar tugas lo' : 'Buat akun baru untuk mulai sinkronisasi'}</p>
+        <p class="auth-sub">Masuk untuk mengakses daftar tugas lo</p>
       </div>
       <form id="gate-form" novalidate>
         <div class="field">
@@ -1026,20 +1044,14 @@ function renderAuthGate(mode = 'in') {
         </div>
         <div class="field">
           <label for="gate-pass">Password</label>
-          <input class="input" id="gate-pass" type="password" placeholder="Minimal 6 karakter" autocomplete="${isIn ? 'current-password' : 'new-password'}" />
+          <input class="input" id="gate-pass" type="password" placeholder="Minimal 6 karakter" autocomplete="current-password" />
         </div>
         <div class="error hidden" id="gate-err"></div>
-        <button type="submit" class="btn primary block" id="gate-submit" style="margin-top:14px">${isIn ? 'Masuk' : 'Daftar'}</button>
+        <button type="submit" class="btn primary block" id="gate-submit" style="margin-top:14px">Masuk</button>
       </form>
-      <div class="auth-switch">
-        ${isIn
-          ? 'Ingin pakai akun lain? <button type="button" class="link-btn" id="gate-toggle">Daftar akun baru</button>'
-          : 'Sudah punya akun? <button type="button" class="link-btn" id="gate-toggle">Masuk</button>'}
-      </div>
     </div>`;
 
   const err = (m) => { const e = $('#gate-err', elAuthGate); e.textContent = m; e.classList.toggle('hidden', !m); };
-  $('#gate-toggle', elAuthGate).addEventListener('click', () => renderAuthGate(isIn ? 'up' : 'in'));
   $('#gate-form', elAuthGate).addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = $('#gate-email', elAuthGate).value.trim();
@@ -1049,25 +1061,16 @@ function renderAuthGate(mode = 'in') {
     err('');
     const btn = $('#gate-submit', elAuthGate);
     btn.disabled = true;
-    btn.textContent = isIn ? 'Masuk…' : 'Mendaftar…';
+    btn.textContent = 'Masuk…';
     try {
-      if (isIn) {
-        await signIn(email, pass);
-        toast('Berhasil masuk');
-      } else {
-        const loggedIn = await signUp(email, pass);
-        if (loggedIn) {
-          toast('Akun dibuat & masuk');
-        } else {
-          err('Akun dibuat. Cek email lo untuk verifikasi, lalu Masuk.');
-        }
-      }
+      await signIn(email, pass);
+      toast('Berhasil masuk');
     } catch (ex) {
       err(ex.message);
     } finally {
       if (document.body.contains(btn)) {
         btn.disabled = false;
-        btn.textContent = isIn ? 'Masuk' : 'Daftar';
+        btn.textContent = 'Masuk';
       }
     }
   });
@@ -1093,7 +1096,7 @@ function updateAuthGate() {
     if (wasLoggedIn !== false) {
       wasLoggedIn = false;
       history.replaceState({ v: 'auth' }, '');
-      renderAuthGate('in');
+      renderAuthGate();
     }
   }
 }
