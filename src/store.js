@@ -44,7 +44,12 @@ const DEFAULT_CATEGORIES = () => [
   { id: 'cat_kerjaan', name: 'Kerjaan' }
 ];
 
-let state = { todos: [], categories: DEFAULT_CATEGORIES(), lastNotifId: 0 };
+let state = { todos: [], categories: DEFAULT_CATEGORIES(), lastNotifId: 0, tombstones: { todos: {}, categories: {} } };
+
+// ---- Pendengar perubahan (dipakai Cloud Sync) ----
+const listeners = new Set();
+export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+const now = () => Date.now();
 
 export function load() {
   try {
@@ -57,8 +62,14 @@ export function load() {
           Array.isArray(parsed.categories) && parsed.categories.length
             ? parsed.categories
             : DEFAULT_CATEGORIES(),
-        lastNotifId: Number(parsed.lastNotifId) || 0
+        lastNotifId: Number(parsed.lastNotifId) || 0,
+        tombstones: {
+          todos: { ...(parsed.tombstones?.todos || {}) },
+          categories: { ...(parsed.tombstones?.categories || {}) }
+        }
       };
+      for (const t of state.todos) t.updated_at = Number(t.updated_at) || Number(t.created_at) || 0;
+      for (const c of state.categories) c.updated_at = Number(c.updated_at) || 0;
       // pastikan lastNotifId >= notification_id tertinggi
       for (const t of state.todos) {
         if (t.notification_id > state.lastNotifId) state.lastNotifId = t.notification_id;
@@ -72,8 +83,9 @@ export function load() {
   return state;
 }
 
-function save() {
+function save(silent = false) {
   localStorage.setItem(KEY, JSON.stringify(state));
+  if (!silent) listeners.forEach((fn) => { try { fn(); } catch { /* abaikan */ } });
 }
 
 export const getTodos = () => state.todos;
@@ -88,11 +100,11 @@ function nextNotifId() {
 }
 
 export function addTodo(data) {
-  const now = Date.now();
+  const ts = now();
   const todo = {
     id: uid(),
-    created_at: now,
-    order_index: now + state.todos.length / 1000, // stabil & unik
+    created_at: ts,
+    order_index: ts + state.todos.length / 1000, // stabil & unik
     title: data.title.trim(),
     description: (data.description || '').trim(),
     category_id: data.category_id || '',
@@ -100,7 +112,8 @@ export function addTodo(data) {
     status: data.status || 'belum',
     reminder_at: data.reminder_at || null,
     repeat: REPEATS.includes(data.repeat) ? data.repeat : 'none',
-    notification_id: nextNotifId()
+    notification_id: nextNotifId(),
+    updated_at: now()
   };
   state.todos.push(todo);
   save();
@@ -113,6 +126,7 @@ export function updateTodo(id, patch) {
   // order_index, created_at, notification_id tidak diubah -> urutan asli terjaga
   Object.assign(t, patch);
   if (typeof t.title === 'string') t.title = t.title.trim();
+  t.updated_at = now();
   save();
   return t;
 }
@@ -121,6 +135,7 @@ export function deleteTodo(id) {
   const idx = state.todos.findIndex((t) => t.id === id);
   if (idx < 0) return null;
   const [removed] = state.todos.splice(idx, 1);
+  state.tombstones.todos[removed.id] = now();
   save();
   return removed;
 }
@@ -128,13 +143,14 @@ export function deleteTodo(id) {
 export function deleteDone() {
   const removed = state.todos.filter((t) => t.status === 'selesai');
   state.todos = state.todos.filter((t) => t.status !== 'selesai');
+  for (const r of removed) state.tombstones.todos[r.id] = now();
   save();
   return removed;
 }
 
 // ---- Kategori ----
 export function addCategory(name) {
-  const c = { id: 'cat_' + uid(), name: name.trim() };
+  const c = { id: 'cat_' + uid(), name: name.trim(), updated_at: now() };
   state.categories.push(c);
   save();
   return c;
@@ -144,13 +160,15 @@ export function renameCategory(id, name) {
   const c = getCategory(id);
   if (c) {
     c.name = name.trim();
+    c.updated_at = now();
     save();
   }
 }
 
 export function deleteCategory(id) {
   state.categories = state.categories.filter((c) => c.id !== id);
-  for (const t of state.todos) if (t.category_id === id) t.category_id = '';
+  state.tombstones.categories[id] = now();
+  for (const t of state.todos) if (t.category_id === id) { t.category_id = ''; t.updated_at = now(); }
   save();
 }
 
@@ -227,10 +245,40 @@ export function parseImport(text) {
 }
 
 export function replaceAll({ categories, todos, maxNotif }) {
+  const t0 = now();
+  const tomb = { todos: { ...state.tombstones.todos }, categories: { ...state.tombstones.categories } };
+  const newTodoIds = new Set(todos.map((t) => t.id));
+  const cats = categories.length ? categories : DEFAULT_CATEGORIES();
+  const newCatIds = new Set(cats.map((c) => c.id));
+  for (const t of state.todos) if (!newTodoIds.has(t.id)) tomb.todos[t.id] = t0;
+  for (const c of state.categories) if (!newCatIds.has(c.id)) tomb.categories[c.id] = t0;
+  for (const id of newTodoIds) delete tomb.todos[id];
+  for (const id of newCatIds) delete tomb.categories[id];
   state = {
-    categories: categories.length ? categories : DEFAULT_CATEGORIES(),
-    todos,
-    lastNotifId: Math.max(maxNotif, state.lastNotifId)
+    categories: cats.map((c) => ({ ...c, updated_at: t0 })),
+    todos: todos.map((t) => ({ ...t, updated_at: t0 })),
+    lastNotifId: Math.max(maxNotif, state.lastNotifId),
+    tombstones: tomb
   };
   save();
+}
+
+// ---- Dukungan Cloud Sync ----
+export const getTombstones = () => state.tombstones;
+
+// Terapkan hasil merge dari cloud ke data lokal (tanpa memicu sync ulang)
+export function applyMerged({ todos, categories, tombstones }) {
+  const oldByNotif = new Map(state.todos.map((t) => [t.id, t.notification_id]));
+  const used = new Set();
+  for (const t of todos) {
+    let nid = oldByNotif.get(t.id) || (Number.isInteger(t.notification_id) && t.notification_id > 0 ? t.notification_id : 0);
+    if (!nid || used.has(nid)) nid = nextNotifId();
+    used.add(nid);
+    if (nid > state.lastNotifId) state.lastNotifId = nid;
+    t.notification_id = nid;
+  }
+  state.todos = todos;
+  state.categories = categories.length ? categories : DEFAULT_CATEGORIES();
+  state.tombstones = tombstones;
+  save(true);
 }

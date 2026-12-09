@@ -6,6 +6,7 @@ import * as store from './store.js';
 import { App as CapApp } from '@capacitor/app';
 import { syncReminder, cancelReminder, syncAll, cancelMany } from './notifications.js';
 import { setBadge } from './badge.js';
+import { cloud, initAuth, signIn, signUp, signOut, syncNow, onCloudChange } from './cloud.js';
 
 const REPEAT_LABEL = { none: 'Tidak berulang', daily: 'Setiap hari', weekdays: 'Hari kerja (Sen–Jum)', weekly: 'Setiap minggu', monthly: 'Setiap bulan' };
 const REPEAT_SHORT = { daily: 'Harian', weekdays: 'Hari kerja', weekly: 'Mingguan', monthly: 'Bulanan' };
@@ -747,6 +748,8 @@ function renderSettings() {
       </div>
     </section>
 
+    <section class="section" id="cloud-box"></section>
+
     <section class="section">
       <h2>Kelola Kategori</h2>
       <form class="cat-row" id="cat-add">
@@ -774,6 +777,7 @@ function renderSettings() {
     </section>`;
 
   $('#s-back', elSettings).addEventListener('click', () => history.back());
+  renderCloudBox();
 
   $('#s-dark', elSettings).addEventListener('change', (e) => {
     const theme = e.target.checked ? 'dark' : 'light';
@@ -885,6 +889,121 @@ async function importData(file) {
   renderSettings();
 }
 
+// ---------- Akun & Cloud Sync (Supabase) ----------
+let cloudRenderedFor = undefined;
+
+function cloudStatusText() {
+  if (cloud.status === 'syncing') return 'Menyinkronkan…';
+  if (cloud.status === 'error') return 'Gagal sync: ' + cloud.error;
+  if (cloud.last) return 'Terakhir sync: ' + new Date(cloud.last).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return 'Belum pernah sync';
+}
+
+function updateCloudStatus() {
+  const el = $('#cloud-status', elSettings);
+  if (!el) return;
+  el.textContent = cloudStatusText();
+  el.classList.toggle('err', cloud.status === 'error');
+  const b = $('#cloud-sync', elSettings);
+  if (b) b.disabled = cloud.status === 'syncing';
+}
+
+function renderCloudBox() {
+  const box = $('#cloud-box', elSettings);
+  if (!box) return;
+  cloudRenderedFor = cloud.user?.id || null;
+  if (cloud.user) {
+    box.innerHTML = `
+      <h2>Akun &amp; Cloud Sync</h2>
+      <div><strong>${esc(cloud.user.email)}</strong><div class="hint cloud-status" id="cloud-status"></div></div>
+      <div class="stack" style="margin-top:12px">
+        <button class="btn primary block" id="cloud-sync">Sync Sekarang</button>
+        <button class="btn block" id="cloud-out">Keluar</button>
+      </div>
+      <p class="hint">Data tersimpan di HP dulu, lalu otomatis sinkron saat ada internet.</p>`;
+    updateCloudStatus();
+    $('#cloud-sync', box).addEventListener('click', async () => {
+      const r = await runSync();
+      if (cloud.status === 'ok') toast(r?.changed ? 'Sinkron selesai, data diperbarui' : 'Sudah yang terbaru');
+    });
+    $('#cloud-out', box).addEventListener('click', async () => {
+      const ok = await confirmDialog({ title: 'Keluar dari akun?', message: 'Data di HP tetap ada. Sinkron otomatis akan berhenti sampai lo masuk lagi.', confirmText: 'Keluar' });
+      if (!ok) return;
+      await signOut();
+      toast('Berhasil keluar');
+    });
+  } else {
+    box.innerHTML = `
+      <h2>Akun &amp; Cloud Sync</h2>
+      <form id="auth-form" novalidate>
+        <div class="field"><input class="input" id="auth-email" type="email" placeholder="Email" autocomplete="email" /></div>
+        <div class="field"><input class="input" id="auth-pass" type="password" placeholder="Password (min. 6 karakter)" autocomplete="current-password" /></div>
+        <div class="error hidden" id="auth-err"></div>
+        <div class="row" style="margin-top:10px">
+          <button type="submit" class="btn primary" id="auth-in" style="flex:1">Masuk</button>
+          <button type="button" class="btn" id="auth-up" style="flex:1">Daftar</button>
+        </div>
+      </form>
+      <p class="hint">Masuk agar data tersimpan aman di cloud & bisa dipakai di beberapa perangkat. Tanpa login pun app tetap jalan offline.</p>`;
+    const err = (m) => { const e = $('#auth-err', box); e.textContent = m; e.classList.toggle('hidden', !m); };
+    const creds = () => ({ email: $('#auth-email', box).value.trim(), pass: $('#auth-pass', box).value });
+    const busy = (v) => { $('#auth-in', box).disabled = v; $('#auth-up', box).disabled = v; };
+    const valid = ({ email, pass }) => {
+      if (!/^\S+@\S+\.\S+$/.test(email)) { err('Format email tidak valid.'); return false; }
+      if (pass.length < 6) { err('Password minimal 6 karakter.'); return false; }
+      err('');
+      return true;
+    };
+    $('#auth-form', box).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const c = creds();
+      if (!valid(c)) return;
+      busy(true);
+      try {
+        await signIn(c.email, c.pass);
+        toast('Berhasil masuk');
+        runSync();
+      } catch (ex) { err(ex.message); } finally { busy(false); }
+    });
+    $('#auth-up', box).addEventListener('click', async () => {
+      const c = creds();
+      if (!valid(c)) return;
+      busy(true);
+      try {
+        const loggedIn = await signUp(c.email, c.pass);
+        if (loggedIn) { toast('Akun dibuat & masuk'); runSync(); }
+        else err('Akun dibuat. Cek email lo untuk verifikasi, lalu tekan Masuk.');
+      } catch (ex) { err(ex.message); } finally { busy(false); }
+    });
+  }
+}
+
+async function runSync() {
+  const res = await syncNow();
+  if (res) {
+    for (const t of res.removed) await cancelReminder(t);
+    for (const t of res.pulled) await syncReminder(store.getTodo(t.id) || t, false);
+    if (res.changed && !elHome.classList.contains('hidden') && elDetail.classList.contains('hidden')) renderHome();
+  }
+  return res;
+}
+
+onCloudChange(() => {
+  if (elSettings.classList.contains('hidden')) return;
+  if ((cloud.user?.id || null) !== cloudRenderedFor) renderCloudBox();
+  else updateCloudStatus();
+});
+
+let autoSyncTimer;
+store.onChange(() => {
+  if (!cloud.user) return;
+  clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(runSync, 2500);
+});
+window.addEventListener('saydo:resync', runSync);
+window.addEventListener('online', runSync);
+initAuth().then(() => { if (cloud.user) runSync(); });
+
 // ---------- Init ----------
 store.load();
 applyTheme(store.getTheme());
@@ -906,7 +1025,7 @@ CapApp.addListener('backButton', () => {
   lastBack = Date.now();
   toast('Geser sekali lagi untuk keluar');
 });
-CapApp.addListener('appStateChange', ({ isActive }) => { if (isActive) renderHome(); });
+CapApp.addListener('appStateChange', ({ isActive }) => { if (isActive) { renderHome(); if (cloud.user) runSync(); } });
 
 // Segarkan tampilan (status "terlewat") tiap menit
 setInterval(() => {

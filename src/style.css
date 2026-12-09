@@ -820,3 +820,8 @@ textarea.input { min-height: 98px; resize: vertical; }
 .cal-cell.sel .dot.mark { background: #fff; box-shadow: 0 0 0 1px #ef4444; }
 .cal-cell:not(.sel):not(.empty):not(.today) { color: var(--text); }
 .cal-cell.sel .dot.mark { background: #ef4444; box-shadow: 0 0 0 1.5px #fff; }
+
+/* ---------- Cloud Sync ---------- */
+.cloud-status { margin-top: 2px; }
+.cloud-status.err { color: var(--danger-text); font-weight: 600; }
+.btn:disabled { opacity: 0.55; pointer-events: none; }
