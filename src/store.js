@@ -282,3 +282,11 @@ export function applyMerged({ todos, categories, tombstones }) {
   state.tombstones = tombstones;
   save(true);
 }
+
+// Hapus seluruh data lokal saat keluar dari akun (tanpa memicu sync)
+export function clearLocalData() {
+  state = { todos: [], categories: DEFAULT_CATEGORIES(), lastNotifId: 0, tombstones: { todos: {}, categories: {} } };
+  localStorage.removeItem(KEY);
+  localStorage.removeItem('saydo:draft');
+  localStorage.removeItem('saydo:lastSync');
+}

@@ -13,6 +13,7 @@ export const supabase = createClient(URL_, KEY_, {
 
 // ---- Status (untuk UI) ----
 export const cloud = {
+  ready: false,
   user: null, // { id, email } atau null
   status: 'idle', // idle | syncing | ok | error
   error: '',
@@ -25,6 +26,7 @@ const emit = () => subs.forEach((fn) => { try { fn(cloud); } catch { /* abaikan 
 export async function initAuth() {
   const { data } = await supabase.auth.getSession();
   cloud.user = data.session ? { id: data.session.user.id, email: data.session.user.email } : null;
+  cloud.ready = true;
   supabase.auth.onAuthStateChange((_e, session) => {
     cloud.user = session ? { id: session.user.id, email: session.user.email } : null;
     emit();
@@ -36,6 +38,7 @@ const friendly = (e) => {
   const m = String(e?.message || e || '');
   if (/invalid login/i.test(m)) return 'Email atau password salah.';
   if (/already registered|already been registered/i.test(m)) return 'Email sudah terdaftar, silakan Masuk.';
+  if (/signups not allowed/i.test(m)) return 'Pendaftaran akun baru sedang dinonaktifkan.';
   if (/password should be at least/i.test(m)) return 'Password minimal 6 karakter.';
   if (/email not confirmed/i.test(m)) return 'Email belum diverifikasi. Cek inbox email lo.';
   if (/failed to fetch|network/i.test(m)) return 'Tidak ada koneksi internet.';
@@ -57,7 +60,10 @@ export async function signUp(email, password) {
 
 export async function signOut() {
   await supabase.auth.signOut();
+  cloud.user = null;
   cloud.status = 'idle';
+  cloud.error = '';
+  cloud.last = 0;
   emit();
 }
 

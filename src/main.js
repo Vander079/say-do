@@ -194,9 +194,11 @@ function visibleTodos() {
 // ---------- Home ----------
 const app = $('#app');
 app.innerHTML = `
-  <main id="home" class="screen"></main>
+  <main id="auth-gate" class="auth-gate hidden"></main>
+  <main id="home" class="screen hidden"></main>
   <main id="settings" class="screen hidden"></main>
   <div id="detail" class="overlay-screen hidden"></div>`;
+const elAuthGate = $('#auth-gate');
 const elHome = $('#home');
 const elSettings = $('#settings');
 const elDetail = $('#detail');
@@ -499,6 +501,14 @@ window.addEventListener('resize', closeGlassPopover);
 // ---------- Navigasi (mendukung tombol Back Android) ----------
 function show(view) {
   closeGlassPopover();
+  if (!cloud.user) {
+    elHome.classList.add('hidden');
+    elSettings.classList.add('hidden');
+    elDetail.classList.add('hidden');
+    elAuthGate.classList.remove('hidden');
+    return;
+  }
+  elAuthGate.classList.add('hidden');
   elHome.classList.toggle('hidden', view !== 'home' && view !== 'detail');
   elSettings.classList.toggle('hidden', view !== 'settings');
   elDetail.classList.toggle('hidden', view !== 'detail');
@@ -927,10 +937,30 @@ function renderCloudBox() {
       if (cloud.status === 'ok') toast(r?.changed ? 'Sinkron selesai, data diperbarui' : 'Sudah yang terbaru');
     });
     $('#cloud-out', box).addEventListener('click', async () => {
-      const ok = await confirmDialog({ title: 'Keluar dari akun?', message: 'Data di HP tetap ada. Sinkron otomatis akan berhenti sampai lo masuk lagi.', confirmText: 'Keluar' });
+      const ok = await confirmDialog({
+        title: 'Keluar dari akun?',
+        message: 'Data tugas lokal di perangkat ini akan dibersihkan. Pastikan sudah tersinkronisasi agar tidak ada perubahan yang hilang.',
+        confirmText: 'Keluar',
+        danger: true
+      });
       if (!ok) return;
+      const btnOut = $('#cloud-out', box);
+      const btnSync = $('#cloud-sync', box);
+      if (btnOut) { btnOut.disabled = true; btnOut.textContent = 'Keluar…'; }
+      if (btnSync) btnSync.disabled = true;
+      if (navigator.onLine) {
+        try { await runSync(); } catch { /* tetap lanjut logout */ }
+      }
+      await cancelMany(store.getTodos());
+      store.clearLocalData();
+      setBadge(0);
+      ui.category = 'all';
+      ui.query = '';
+      ui.tab = 'todo';
+      const si = $('#search', elHome);
+      if (si) si.value = '';
       await signOut();
-      toast('Berhasil keluar');
+      toast('Berhasil keluar & data lokal dibersihkan');
     });
   } else {
     box.innerHTML = `
@@ -978,6 +1008,96 @@ function renderCloudBox() {
   }
 }
 
+// ---------- Layar Login (Auth Gate) ----------
+let wasLoggedIn = null;
+
+function renderAuthGate(mode = 'in') {
+  const isIn = mode === 'in';
+  elAuthGate.innerHTML = `
+    <div class="auth-card">
+      <div class="auth-head">
+        <h1 class="brand auth-brand">Say <span>Do</span></h1>
+        <p class="auth-sub">${isIn ? 'Masuk untuk mengakses daftar tugas lo' : 'Buat akun baru untuk mulai sinkronisasi'}</p>
+      </div>
+      <form id="gate-form" novalidate>
+        <div class="field">
+          <label for="gate-email">Email</label>
+          <input class="input" id="gate-email" type="email" placeholder="nama@email.com" autocomplete="email" />
+        </div>
+        <div class="field">
+          <label for="gate-pass">Password</label>
+          <input class="input" id="gate-pass" type="password" placeholder="Minimal 6 karakter" autocomplete="${isIn ? 'current-password' : 'new-password'}" />
+        </div>
+        <div class="error hidden" id="gate-err"></div>
+        <button type="submit" class="btn primary block" id="gate-submit" style="margin-top:14px">${isIn ? 'Masuk' : 'Daftar'}</button>
+      </form>
+      <div class="auth-switch">
+        ${isIn
+          ? 'Ingin pakai akun lain? <button type="button" class="link-btn" id="gate-toggle">Daftar akun baru</button>'
+          : 'Sudah punya akun? <button type="button" class="link-btn" id="gate-toggle">Masuk</button>'}
+      </div>
+    </div>`;
+
+  const err = (m) => { const e = $('#gate-err', elAuthGate); e.textContent = m; e.classList.toggle('hidden', !m); };
+  $('#gate-toggle', elAuthGate).addEventListener('click', () => renderAuthGate(isIn ? 'up' : 'in'));
+  $('#gate-form', elAuthGate).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = $('#gate-email', elAuthGate).value.trim();
+    const pass = $('#gate-pass', elAuthGate).value;
+    if (!/^\S+@\S+\.\S+$/.test(email)) { err('Format email tidak valid.'); return; }
+    if (pass.length < 6) { err('Password minimal 6 karakter.'); return; }
+    err('');
+    const btn = $('#gate-submit', elAuthGate);
+    btn.disabled = true;
+    btn.textContent = isIn ? 'Masuk…' : 'Mendaftar…';
+    try {
+      if (isIn) {
+        await signIn(email, pass);
+        toast('Berhasil masuk');
+      } else {
+        const loggedIn = await signUp(email, pass);
+        if (loggedIn) {
+          toast('Akun dibuat & masuk');
+        } else {
+          err('Akun dibuat. Cek email lo untuk verifikasi, lalu Masuk.');
+        }
+      }
+    } catch (ex) {
+      err(ex.message);
+    } finally {
+      if (document.body.contains(btn)) {
+        btn.disabled = false;
+        btn.textContent = isIn ? 'Masuk' : 'Daftar';
+      }
+    }
+  });
+}
+
+function updateAuthGate() {
+  if (!cloud.ready) return;
+  if (cloud.user) {
+    elAuthGate.classList.add('hidden');
+    if (wasLoggedIn !== true) {
+      wasLoggedIn = true;
+      history.replaceState({ v: 'home' }, '');
+      show('home');
+      syncAll(store.getTodos());
+      runSync();
+    }
+  } else {
+    closeGlassPopover();
+    elHome.classList.add('hidden');
+    elSettings.classList.add('hidden');
+    elDetail.classList.add('hidden');
+    elAuthGate.classList.remove('hidden');
+    if (wasLoggedIn !== false) {
+      wasLoggedIn = false;
+      history.replaceState({ v: 'auth' }, '');
+      renderAuthGate('in');
+    }
+  }
+}
+
 async function runSync() {
   const res = await syncNow();
   if (res) {
@@ -989,6 +1109,7 @@ async function runSync() {
 }
 
 onCloudChange(() => {
+  updateAuthGate();
   if (elSettings.classList.contains('hidden')) return;
   if ((cloud.user?.id || null) !== cloudRenderedFor) renderCloudBox();
   else updateCloudStatus();
@@ -1002,15 +1123,12 @@ store.onChange(() => {
 });
 window.addEventListener('saydo:resync', runSync);
 window.addEventListener('online', runSync);
-initAuth().then(() => { if (cloud.user) runSync(); });
 
 // ---------- Init ----------
 store.load();
 applyTheme(store.getTheme());
 buildHome();
-history.replaceState({ v: 'home' }, '');
-show('home');
-syncAll(store.getTodos());
+initAuth();
 
 // Tombol / gesture Back (swipe) Android: kembali satu level, bukan langsung keluar app
 let lastBack = 0;
@@ -1018,6 +1136,12 @@ CapApp.addListener('backButton', () => {
   const dlg = $('.dialog-backdrop');
   if (dlg) { dlg.click(); return; }
   if (activePopover) { closeGlassPopover(); return; }
+  if (!cloud.user) {
+    if (Date.now() - lastBack < 2000) { CapApp.exitApp(); return; }
+    lastBack = Date.now();
+    toast('Geser sekali lagi untuk keluar');
+    return;
+  }
   if (ui.sortMenu) { ui.sortMenu = false; renderSortMenu(); return; }
   if (!elDetail.classList.contains('hidden') || !elSettings.classList.contains('hidden')) { history.back(); return; }
   if (ui.tab !== 'todo') { ui.tab = 'todo'; renderHome(); return; }
@@ -1025,9 +1149,11 @@ CapApp.addListener('backButton', () => {
   lastBack = Date.now();
   toast('Geser sekali lagi untuk keluar');
 });
-CapApp.addListener('appStateChange', ({ isActive }) => { if (isActive) { renderHome(); if (cloud.user) runSync(); } });
+CapApp.addListener('appStateChange', ({ isActive }) => {
+  if (isActive && cloud.user) { renderHome(); runSync(); }
+});
 
 // Segarkan tampilan (status "terlewat") tiap menit
 setInterval(() => {
-  if (elDetail.classList.contains('hidden') && elSettings.classList.contains('hidden')) renderList();
+  if (cloud.user && elDetail.classList.contains('hidden') && elSettings.classList.contains('hidden')) renderList();
 }, 60000);
